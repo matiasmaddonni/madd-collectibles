@@ -26,7 +26,7 @@ export const dynamic = "force-dynamic";
 // pick one representative URL and don't index every facet permutation as
 // duplicate content.
 export const metadata: Metadata = {
-  title: "Catálogo — Figuras disponibles",
+  title: "Catálogo de figuras disponibles",
   description:
     "Figuras Bandai originales: Myth Cloth, Myth Cloth EX, S.H.Figuarts y más. Filtrá por línea, condición y precio.",
   alternates: { canonical: "/catalogo" },

@@ -14,6 +14,9 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Design-handoff mocks aren't shipped — keep them out of CI noise.
     "design_handoff_admin_overhaul/**",
+    // Local agent worktrees and scratch handoff folders.
+    ".claude/**",
+    ".handoff/**",
   ]),
 ]);
 

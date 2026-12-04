@@ -27,6 +27,7 @@ export type HomeProductCard = {
   statusLabel: string;
   price: number;
   currency: Currency;
+  stockQty: number;
   imageUrl: string | null;
   images: string[];
 };
@@ -36,7 +37,6 @@ export type ProductDetail = HomeProductCard & {
   sku: string | null;
   releaseYear: number | null;
   tags: string[];
-  stockQty: number;
   productLineSlug: string;
   seriesSlug: string | null;
 };
@@ -128,13 +128,14 @@ function toCard(row: Row): HomeProductCard {
     statusLabel: STATUS_LABEL[row.status],
     price: Number(row.price),
     currency: row.currency,
+    stockQty: typeof row.stock_qty === "number" ? row.stock_qty : 0,
     imageUrl: urls[0] ?? null,
     images: urls,
   };
 }
 
 const SELECT = `
-  id, slug, name, price, currency, condition, status, is_featured, created_at,
+  id, slug, name, price, currency, condition, status, stock_qty, is_featured, created_at,
   product_line:product_lines!inner ( slug, name ),
   series:series ( slug, name ),
   images:product_images ( url, is_primary, sort_order )
@@ -238,7 +239,6 @@ function toDetail(row: Row): ProductDetail {
     sku: row.sku ?? null,
     releaseYear: row.release_year ?? null,
     tags: Array.isArray(row.tags) ? row.tags : [],
-    stockQty: typeof row.stock_qty === "number" ? row.stock_qty : 0,
     productLineSlug: productLine?.slug ?? "",
     seriesSlug: series?.slug ?? null,
   };

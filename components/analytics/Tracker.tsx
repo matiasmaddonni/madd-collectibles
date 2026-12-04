@@ -85,7 +85,6 @@ export function Tracker() {
       flushDwell();
     };
     // pageKey covers both pathname + search.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageKey]);
 
   return null;

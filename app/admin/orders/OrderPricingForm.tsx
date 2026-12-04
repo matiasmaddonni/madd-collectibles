@@ -1,12 +1,11 @@
 "use client";
 
-// Inline editor for a pending order's per-item sale prices. Customer
-// negotiation usually arrives as "$5 off this, $20 off that", so the
-// admin types the agreed numbers directly per row. Live totals show
-// the new amount before saving so the math matches what's already
-// agreed to in WhatsApp.
+// Inline editor for a pending or approved order's per-item sale prices.
+// Customer negotiation usually arrives as "$5 off this, $20 off that", so the
+// admin types the agreed unit numbers directly per row. Live totals show the
+// new amount before saving so the math matches what's agreed to in WhatsApp.
 //
-// Leave a row blank → revert to the asking price.
+// Leave a row blank to revert to the asking price.
 
 import { useMemo, useState, useTransition } from "react";
 import { updateOrderPricing } from "./actions";
@@ -34,8 +33,7 @@ function diffPct(asking: number, sale: number): number {
 }
 
 export function OrderPricingForm({ intentId, items }: Props) {
-  // Local string state per row — strings (not numbers) so the input
-  // can stay empty while the user types or clears it.
+  // Local string state per row so the input can stay empty while typing/clearing.
   const [values, setValues] = useState<string[]>(() =>
     items.map((it) =>
       it.salePrice != null && it.salePrice !== it.price
@@ -99,14 +97,16 @@ export function OrderPricingForm({ intentId, items }: Props) {
 
       <div className="ah-list">
         {liveItems.map((it, i) => {
-          const discountedAmt = (it.price - it.effective) * (it.qty || 1);
+          const qty = it.qty || 1;
+          const lineSubtotal = it.effective * qty;
+          const discountedAmt = (it.price - it.effective) * qty;
           const pct = it.override != null ? diffPct(it.price, it.effective) : 0;
           return (
             <div key={`${it.id}-${i}`} className="ah-list-row">
               <div style={{ flex: 1 }}>
                 <div className="ah-list-name">
                   {it.name}
-                  {it.qty > 1 ? ` ×${it.qty}` : ""}
+                  {qty > 1 ? ` ×${qty}` : ""}
                 </div>
                 {it.lineName && (
                   <div className="ah-list-sub">{it.lineName}</div>
@@ -128,6 +128,7 @@ export function OrderPricingForm({ intentId, items }: Props) {
                   }}
                 >
                   {formatPrice(it.price, it.currency)}
+                  {qty > 1 ? " c/u" : ""}
                 </span>
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                   <input
@@ -142,10 +143,21 @@ export function OrderPricingForm({ intentId, items }: Props) {
                       next[i] = e.target.value;
                       setValues(next);
                     }}
-                    aria-label={`Sale price for ${it.name}`}
+                    aria-label={`Unit sale price for ${it.name}`}
                     className="ah-input"
                     style={{ width: 110, textAlign: "right" }}
                   />
+                  {qty > 1 && (
+                    <span
+                      style={{
+                        fontSize: 11,
+                        color: "var(--ah-text-3)",
+                        textAlign: "right",
+                      }}
+                    >
+                      Line: {formatPrice(lineSubtotal, it.currency)}
+                    </span>
+                  )}
                   {it.override != null && discountedAmt > 0 && (
                     <span
                       style={{
@@ -173,7 +185,7 @@ export function OrderPricingForm({ intentId, items }: Props) {
           <div style={{ fontSize: 13, color: "var(--ah-text-3)" }}>
             {Object.entries(askingTotals)
               .map(([cur, amt]) => formatPrice(amt, cur as "ARS" | "USD"))
-              .join(" + ") || "—"}
+              .join(" + ") || "-"}
           </div>
         </div>
         <div>
@@ -184,7 +196,7 @@ export function OrderPricingForm({ intentId, items }: Props) {
           >
             {Object.entries(liveTotals)
               .map(([cur, amt]) => formatPrice(amt, cur as "ARS" | "USD"))
-              .join(" + ") || "—"}
+              .join(" + ") || "-"}
           </div>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
@@ -203,7 +215,7 @@ export function OrderPricingForm({ intentId, items }: Props) {
             disabled={pending}
             className="ah-btn ah-btn--primary"
           >
-            {pending ? "Saving…" : "Save prices"}
+            {pending ? "Saving..." : "Save prices"}
           </button>
         </div>
       </div>

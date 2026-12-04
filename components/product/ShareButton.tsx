@@ -36,7 +36,7 @@ export function ShareButton({ productName, slug }: Props) {
     const url = window.location.href;
     const shareData = {
       title: productName,
-      text: `Mirá esta figura en MADD. — ${productName}`,
+      text: `Mirá ${productName} en MADD.`,
       url,
     };
 

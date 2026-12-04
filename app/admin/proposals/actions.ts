@@ -427,7 +427,7 @@ export async function publishDraftProduct(
     .eq("id", productId);
   if (error) {
     console.error("publishDraftProduct failed", error);
-    return { ok: false, reason: "Could not publish — check the server logs" };
+    return { ok: false, reason: "Could not publish. Check the server logs." };
   }
 
   await revalidateProductPaths(productId);

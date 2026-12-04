@@ -61,7 +61,7 @@ export async function generateMetadata({
   const product = await getProductBySlug(slug);
   if (!product) return { title: "Producto no encontrado" };
   const priceStr = formatPrice(product.price, product.currency);
-  const description = `${product.name} -- ${product.lineName} (${product.conditionLabel}). Precio: ${priceStr}.`;
+  const description = `${product.name}, ${product.lineName} (${product.conditionLabel}). Precio: ${priceStr}.`;
   // Square dimensions: product photos are 1:1 so social previews crop
   // cleanly. Twitter card images mirror OG. Served through the optimizer
   // so link previews and ad crawlers don't pull the original from Supabase.
@@ -139,7 +139,7 @@ export default async function ProductDetailPage({ params }: PageProps) {
     "@context": "https://schema.org",
     "@type": "Product",
     name: product.name,
-    description: product.description ?? `${product.name} — ${product.lineName}`,
+    description: product.description ?? `${product.name}, ${product.lineName}`,
     sku: product.sku ?? product.id,
     brand: { "@type": "Brand", name: product.lineName },
     category: product.lineName,
@@ -149,7 +149,10 @@ export default async function ProductDetailPage({ params }: PageProps) {
       url: productUrl,
       price: product.price,
       priceCurrency: product.currency,
-      availability: SCHEMA_AVAILABILITY[product.status],
+      availability:
+        product.status === "available" && product.stockQty <= 0
+          ? "https://schema.org/OutOfStock"
+          : SCHEMA_AVAILABILITY[product.status],
       itemCondition:
         product.conditionLabel === "Nuevo"
           ? "https://schema.org/NewCondition"
@@ -286,6 +289,10 @@ export default async function ProductDetailPage({ params }: PageProps) {
                   <span className="font-mono text-[11px] uppercase tracked-wide text-accent">
                     {product.statusLabel}
                   </span>
+                ) : !isAvailable && product.status === "available" ? (
+                  <span className="font-mono text-[11px] uppercase tracked-wide text-text-secondary">
+                    Sin stock
+                  </span>
                 ) : (
                   <span className="flex items-center gap-2 font-mono text-[11px] uppercase tracked-wide">
                     <span
@@ -322,6 +329,7 @@ export default async function ProductDetailPage({ params }: PageProps) {
                   price: product.price,
                   currency: product.currency,
                   imageUrl: product.imageUrl,
+                  stockQty: product.stockQty,
                 }}
               />
 
@@ -338,6 +346,7 @@ export default async function ProductDetailPage({ params }: PageProps) {
                   price: product.price,
                   currency: product.currency,
                   imageUrl: product.imageUrl,
+                  stockQty: product.stockQty,
                 }}
               />
 

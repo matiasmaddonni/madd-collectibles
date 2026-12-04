@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { SupportedCurrency } from "@/lib/format";
 import { trackEvent } from "@/lib/analytics";
+import type { VerifiedCartItem } from "@/lib/checkout-types";
 
 export type CartItem = {
   id: string;
@@ -20,37 +21,136 @@ export type CartItem = {
   currency: SupportedCurrency;
   imageUrl: string | null;
   qty: number;
+  stockQty?: number;
+};
+
+export type SubmittedOrder = {
+  id: string;
+  ref: string;
+  waUrl: string;
+  items: VerifiedCartItem[];
+  totals: Record<string, number>;
 };
 
 type CartContextValue = {
   items: CartItem[];
   count: number;
   isOpen: boolean;
+  lastOrder: SubmittedOrder | null;
   open: () => void;
   close: () => void;
   toggle: () => void;
   add: (item: Omit<CartItem, "qty">) => void;
   remove: (id: string) => void;
   clear: () => void;
+  reconcile: (verified: VerifiedCartItem[]) => void;
+  setLastOrder: (order: SubmittedOrder | null) => void;
   has: (id: string) => boolean;
 };
 
 const CartContext = createContext<CartContextValue | null>(null);
-// v2 bump: CartItem now requires `slug`. Old v1 entries (no slug) get dropped.
+// v2 bump: CartItem requires `slug`. Old v1 entries (no slug) get dropped.
 const STORAGE_KEY = "madd:cart:v2";
+const LAST_ORDER_KEY = "madd:last-order:v1";
+const MAX_STORED_ITEMS = 50;
+const MAX_QTY = 999;
+
+export function sanitizeStoredCart(raw: unknown): CartItem[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, CartItem>();
+
+  for (const entry of raw) {
+    if (byId.size >= MAX_STORED_ITEMS) break;
+    if (!entry || typeof entry !== "object") continue;
+    const r = entry as Record<string, unknown>;
+    const id = typeof r.id === "string" ? r.id.trim() : "";
+    const slug = typeof r.slug === "string" ? r.slug.trim() : "";
+    const name = typeof r.name === "string" ? r.name.trim() : "";
+    const lineName = typeof r.lineName === "string" ? r.lineName.trim() : "";
+    const price =
+      typeof r.price === "number" && Number.isFinite(r.price) && r.price >= 0
+        ? r.price
+        : null;
+    const currency =
+      r.currency === "USD" || r.currency === "ARS" ? r.currency : null;
+    const imageUrl = typeof r.imageUrl === "string" ? r.imageUrl : null;
+    const rawQty =
+      typeof r.qty === "number" && Number.isFinite(r.qty)
+        ? Math.floor(r.qty)
+        : 1;
+    const stockQty =
+      typeof r.stockQty === "number" &&
+      Number.isFinite(r.stockQty) &&
+      r.stockQty >= 0
+        ? Math.floor(r.stockQty)
+        : undefined;
+
+    if (!id || !name || price == null || !currency || rawQty <= 0) continue;
+
+    const maxAllowed =
+      stockQty != null && stockQty > 0 ? Math.min(stockQty, MAX_QTY) : MAX_QTY;
+    const qty = Math.min(rawQty, maxAllowed);
+
+    const existing = byId.get(id);
+    if (existing) {
+      existing.qty = Math.min(existing.qty + qty, maxAllowed);
+    } else {
+      byId.set(id, {
+        id,
+        slug,
+        name,
+        lineName,
+        price,
+        currency,
+        imageUrl,
+        qty,
+        ...(stockQty != null ? { stockQty } : {}),
+      });
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+function sanitizeLastOrder(raw: unknown): SubmittedOrder | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.id !== "string" ||
+    typeof r.ref !== "string" ||
+    typeof r.waUrl !== "string" ||
+    !Array.isArray(r.items) ||
+    !r.totals ||
+    typeof r.totals !== "object"
+  ) {
+    return null;
+  }
+  return {
+    id: r.id,
+    ref: r.ref,
+    waUrl: r.waUrl,
+    items: r.items as VerifiedCartItem[],
+    totals: r.totals as Record<string, number>,
+  };
+}
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [isOpen, setIsOpen] = useState(false);
+  const [lastOrder, setLastOrderState] = useState<SubmittedOrder | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
   // Initial state is empty so SSR + hydration match. After mount, we read
-  // the persisted cart from localStorage and replace the empty array.
+  // the persisted cart from localStorage and validate every entry.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) setItems(JSON.parse(raw) as CartItem[]);
+      if (raw) setItems(sanitizeStoredCart(JSON.parse(raw)));
+    } catch {}
+    try {
+      const rawOrder = sessionStorage.getItem(LAST_ORDER_KEY);
+      if (rawOrder) setLastOrderState(sanitizeLastOrder(JSON.parse(rawOrder)));
     } catch {}
     setHydrated(true);
   }, []);
@@ -63,25 +163,45 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     } catch {}
   }, [items, hydrated]);
 
-  const add = useCallback((item: Omit<CartItem, "qty">) => {
-    setItems((prev) => {
-      const existing = prev.find((p) => p.id === item.id);
-      if (existing) {
-        return prev.map((p) =>
-          p.id === item.id ? { ...p, qty: p.qty + 1 } : p,
-        );
+  const setLastOrder = useCallback((order: SubmittedOrder | null) => {
+    setLastOrderState(order);
+    try {
+      if (order) {
+        sessionStorage.setItem(LAST_ORDER_KEY, JSON.stringify(order));
+      } else {
+        sessionStorage.removeItem(LAST_ORDER_KEY);
       }
-      return [...prev, { ...item, qty: 1 }];
-    });
-    setIsOpen(true);
-    trackEvent("add_to_cart", {
-      slug: item.slug,
-      productName: item.name,
-      price: item.price,
-      currency: item.currency,
-      line: item.lineName,
-    });
+    } catch {}
   }, []);
+
+  const add = useCallback(
+    (item: Omit<CartItem, "qty">) => {
+      setLastOrder(null);
+      let addedNew = false;
+      setItems((prev) => {
+        const existing = prev.find((p) => p.id === item.id);
+        if (existing) {
+          // Collectibles default to 1 unit per product in the storefront cart.
+          // Keeping add() idempotent prevents accidental double-clicks from
+          // creating qty > 1 without a stepper UI.
+          return prev;
+        }
+        addedNew = true;
+        return [...prev, { ...item, qty: 1 }];
+      });
+      setIsOpen(true);
+      if (addedNew) {
+        trackEvent("add_to_cart", {
+          slug: item.slug,
+          productName: item.name,
+          price: item.price,
+          currency: item.currency,
+          line: item.lineName,
+        });
+      }
+    },
+    [setLastOrder],
+  );
 
   const remove = useCallback((id: string) => {
     setItems((prev) => {
@@ -92,6 +212,27 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clear = useCallback(() => setItems([]), []);
+
+  const reconcile = useCallback((verified: VerifiedCartItem[]) => {
+    setItems((prev) => {
+      const prevById = new Map(prev.map((p) => [p.id, p]));
+      return verified.map((v) => {
+        const existing = prevById.get(v.id);
+        return {
+          id: v.id,
+          slug: v.slug ?? existing?.slug ?? "",
+          name: v.name,
+          lineName: v.lineName,
+          price: v.price,
+          currency: v.currency,
+          imageUrl: existing?.imageUrl ?? null,
+          qty: v.qty,
+          ...(existing?.stockQty != null ? { stockQty: existing.stockQty } : {}),
+        };
+      });
+    });
+  }, []);
+
   const open = useCallback(() => setIsOpen(true), []);
   const close = useCallback(() => setIsOpen(false), []);
   const toggle = useCallback(() => setIsOpen((v) => !v), []);
@@ -106,8 +247,36 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   );
 
   const value = useMemo<CartContextValue>(
-    () => ({ items, count, isOpen, open, close, toggle, add, remove, clear, has }),
-    [items, count, isOpen, open, close, toggle, add, remove, clear, has],
+    () => ({
+      items,
+      count,
+      isOpen,
+      lastOrder,
+      open,
+      close,
+      toggle,
+      add,
+      remove,
+      clear,
+      reconcile,
+      setLastOrder,
+      has,
+    }),
+    [
+      items,
+      count,
+      isOpen,
+      lastOrder,
+      open,
+      close,
+      toggle,
+      add,
+      remove,
+      clear,
+      reconcile,
+      setLastOrder,
+      has,
+    ],
   );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;

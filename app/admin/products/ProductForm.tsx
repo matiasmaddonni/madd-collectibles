@@ -211,6 +211,8 @@ export function ProductForm({
         <input
           name="stock_qty"
           type="number"
+          min={0}
+          step={1}
           defaultValue={initial.stock_qty ?? 1}
           className="ah-input"
         />

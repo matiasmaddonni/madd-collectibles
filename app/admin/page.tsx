@@ -45,6 +45,21 @@ type ReservedRow = {
     | null;
 };
 
+type ApprovedOrderItem = {
+  id: string;
+  price: number;
+  salePrice?: number | null;
+  currency: string;
+  qty: number;
+};
+
+type ApprovedOrderRow = {
+  id: string;
+  items: ApprovedOrderItem[] | null;
+  decided_at: string | null;
+  created_at: string;
+};
+
 function getOne<T>(v: T | T[] | null): T | null {
   if (!v) return null;
   return Array.isArray(v) ? (v[0] ?? null) : v;
@@ -52,6 +67,14 @@ function getOne<T>(v: T | T[] | null): T | null {
 
 const CHART_DAYS = 30;
 const DAY_MS = 86_400_000;
+// Argentina (ART) is permanently UTC-3 with no DST.
+const ART_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+function startOfTodayArtUtcMs(nowMs: number): number {
+  const artLocal = new Date(nowMs - ART_OFFSET_MS);
+  artLocal.setUTCHours(0, 0, 0, 0);
+  return artLocal.getTime() + ART_OFFSET_MS;
+}
 
 export default async function AdminDashboard() {
   const admin = createAdminClient();
@@ -72,6 +95,13 @@ export default async function AdminDashboard() {
   const richAll = await admin.from("products").select(richSelect);
   const hasTimestamps = !richAll.error;
 
+  // Dashboard "now" — Date.now() in a server component is the request time.
+  // eslint-disable-next-line react-hooks/purity
+  const nowMs = Date.now();
+  const fourteenDaysAgo = nowMs - 14 * DAY_MS;
+  const startTs = startOfTodayArtUtcMs(nowMs) - (CHART_DAYS - 1) * DAY_MS;
+  const startIso = new Date(startTs).toISOString();
+
   const [
     allRes,
     recentSoldRes,
@@ -79,6 +109,7 @@ export default async function AdminDashboard() {
     linesRes,
     imageProductIdsRes,
     pendingOrdersRes,
+    approvedOrdersRes,
   ] = await Promise.all([
       hasTimestamps
         ? Promise.resolve(richAll)
@@ -114,11 +145,20 @@ export default async function AdminDashboard() {
         .from("checkout_intents")
         .select("id", { count: "exact", head: true })
         .eq("status", "pending"),
+      // Approved orders in the 30-day chart window for reconciled salePrice revenue.
+      admin
+        .from("checkout_intents")
+        .select("id, items, decided_at, created_at")
+        .eq("status", "approved")
+        .gte("decided_at", startIso),
     ]);
 
   const pendingOrders = pendingOrdersRes.error
     ? 0
     : pendingOrdersRes.count ?? 0;
+  const approvedOrders = (
+    approvedOrdersRes.error ? [] : (approvedOrdersRes.data ?? [])
+  ) as ApprovedOrderRow[];
 
   const all = ((allRes.data ?? []) as Array<Partial<ProductBase> & {
     id: string;
@@ -163,13 +203,6 @@ export default async function AdminDashboard() {
   // as 12 in the headline while staying a single row in the catalog.
   let totalFigures = 0;
 
-  // Dashboard "now" — Date.now() in a server component is the request time,
-  // which is exactly the "today" we want for the stale-reservation cutoff.
-  // ESLint's react-hooks/purity flags this defensively; the
-  // dashboard intentionally re-evaluates on every render.
-  // eslint-disable-next-line react-hooks/purity
-  const fourteenDaysAgo = Date.now() - 14 * DAY_MS;
-
   // Stock by line: figures-owned weight per product_line_id (a bundle
   // of 12 myth-cloth-ex figures counts as 12, not 1). Admin-only — this
   // dashboard view never feeds storefront filters or search, so the
@@ -213,17 +246,55 @@ export default async function AdminDashboard() {
   }
 
 
-  // Sales chart: bucket sold-by-day for last CHART_DAYS days.
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const startTs = now.getTime() - (CHART_DAYS - 1) * DAY_MS;
+  // Sales chart: bucket sold-by-day for last CHART_DAYS days (ART timezone).
+  // Reconciles two sales paths without double-counting:
+  //   Pass 1: Approved checkout_intents (uses negotiated salePrice ?? price × qty)
+  //   Pass 2: Manual products(status='sold') flips not covered by an approved order
   const buckets: number[] = Array(CHART_DAYS).fill(0);
   let chartSoldTotal = 0;
   let chartRevenue = 0;
+  const approvedProductIdsInWindow = new Set<string>();
+  const negotiatedSaleByProduct = new Map<
+    string,
+    { price: number; currency: string; ts: number }
+  >();
+
+  for (const order of approvedOrders) {
+    const rawTs = order.decided_at ?? order.created_at;
+    const t = new Date(rawTs).getTime();
+    if (!Number.isFinite(t) || t < startTs) continue;
+    const idx = Math.floor((t - startTs) / DAY_MS);
+    if (idx < 0 || idx >= CHART_DAYS) continue;
+
+    for (const item of order.items ?? []) {
+      const qty =
+        Number.isFinite(item.qty) && item.qty > 0 ? Math.floor(item.qty) : 1;
+      const unitPrice =
+        item.salePrice != null && Number.isFinite(item.salePrice)
+          ? item.salePrice
+          : Number(item.price) || 0;
+      buckets[idx] += qty;
+      chartSoldTotal += qty;
+      chartRevenue += toUsd(unitPrice * qty, item.currency);
+      if (item.id) {
+        approvedProductIdsInWindow.add(item.id);
+        const prev = negotiatedSaleByProduct.get(item.id);
+        if (!prev || t >= prev.ts) {
+          negotiatedSaleByProduct.set(item.id, {
+            price: unitPrice,
+            currency: item.currency,
+            ts: t,
+          });
+        }
+      }
+    }
+  }
+
   for (const p of all) {
     if (p.status !== "sold" || !p.sold_at) continue;
+    if (approvedProductIdsInWindow.has(p.id)) continue;
     const t = new Date(p.sold_at).getTime();
-    if (t < startTs) continue;
+    if (!Number.isFinite(t) || t < startTs) continue;
     const idx = Math.floor((t - startTs) / DAY_MS);
     if (idx >= 0 && idx < CHART_DAYS) {
       buckets[idx]++;
@@ -393,6 +464,11 @@ export default async function AdminDashboard() {
             ) : (
               recentSold.map((p) => {
                 const line = getOne(p.product_line);
+                const negotiated = negotiatedSaleByProduct.get(p.id);
+                const showNegotiated =
+                  negotiated &&
+                  (negotiated.price !== Number(p.price) ||
+                    negotiated.currency !== p.currency);
                 return (
                   <Link
                     key={p.id}
@@ -404,7 +480,25 @@ export default async function AdminDashboard() {
                       <div className="ah-list-sub">{line?.name ?? ""}</div>
                     </div>
                     <div className="ah-list-meta">
-                      {p.currency} {p.price}
+                      {showNegotiated ? (
+                        <>
+                          <span
+                            style={{
+                              color: "var(--ah-text-3)",
+                              textDecoration: "line-through",
+                              fontSize: 11,
+                              marginRight: 6,
+                            }}
+                          >
+                            {p.currency} {p.price}
+                          </span>
+                          {negotiated.currency} {negotiated.price}
+                        </>
+                      ) : (
+                        <>
+                          {p.currency} {p.price}
+                        </>
+                      )}
                       <div className="ah-list-sub" style={{ textAlign: "right" }}>
                         {formatRelative(p.sold_at)}
                       </div>
@@ -537,8 +631,8 @@ function SalesChart({
     "Dec",
   ];
   const dateLabel = (ts: number) => {
-    const d = new Date(ts);
-    return `${months[d.getMonth()]} ${d.getDate()}`;
+    const d = new Date(ts - ART_OFFSET_MS);
+    return `${months[d.getUTCMonth()]} ${d.getUTCDate()}`;
   };
   const tickEvery = Math.max(1, Math.floor(buckets.length / 4));
   return (

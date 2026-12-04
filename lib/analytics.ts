@@ -65,7 +65,10 @@ type TrackEventMap = {
   whatsapp_click_cart: {
     itemCount: number;
     totalUSD: number;
+    totalARS: number;
+    currency: "USD" | "ARS" | "MIXED";
     slugs: string[];
+    orderRef?: string;
   };
 };
 

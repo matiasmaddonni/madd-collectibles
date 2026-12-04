@@ -137,7 +137,7 @@ export default async function AdminAnalytics({
             <div className="ah-card-title">Activity by product</div>
             <div className="ah-card-sub">
               Outlier flag = ≥30 views and WhatsApp rate under half the
-              median — likely overpriced.
+              median (likely overpriced).
             </div>
           </div>
         </div>

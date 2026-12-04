@@ -28,8 +28,6 @@ export const SUPABASE_ANON_KEY = required(
 
 export const META_PIXEL_ID = optional(process.env.NEXT_PUBLIC_META_PIXEL_ID);
 
-export const WA_NUMBER = optional(process.env.NEXT_PUBLIC_WA_NUMBER);
-
 export const ADMIN_EMAILS: string[] = (process.env.ADMIN_EMAILS ?? "")
   .split(",")
   .map((s) => s.trim().toLowerCase())

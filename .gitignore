@@ -42,3 +42,5 @@ next-env.d.ts
 
 # claude code runtime artifacts (launch.json + skills/ stay tracked)
 .claude/*.lock
+.claude/worktrees/
+.handoff/

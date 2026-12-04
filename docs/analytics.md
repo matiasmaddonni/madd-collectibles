@@ -13,7 +13,7 @@ All event firing goes through [`lib/analytics.ts`](../lib/analytics.ts). Never c
 
 ### `whatsapp_click_product`
 
-Fires when the user clicks "Agregar al carrito" / "Ver carrito" on the product detail page (intent-to-buy on a single product).
+Fires when the user clicks "Consultar por WhatsApp" (or "Escribinos" on a sold page) on the product detail page.
 
 | Prop | Type | Notes |
 |---|---|---|
@@ -23,23 +23,26 @@ Fires when the user clicks "Agregar al carrito" / "Ver carrito" on the product d
 | `currency` | `"USD" \| "ARS"` | Item currency |
 | `line` | string | Product line name (e.g. "S.H.Figuarts") |
 
-**Fired in:** [`app/products/[slug]/ProductDetailCTA.tsx`](../app/products/%5Bslug%5D/ProductDetailCTA.tsx) — `onClick`.
+**Fired in:** [`app/products/[slug]/ProductDetailCTA.tsx`](../app/products/%5Bslug%5D/ProductDetailCTA.tsx) and [`app/products/[slug]/StickyMobileCta.tsx`](../app/products/%5Bslug%5D/StickyMobileCta.tsx) via `openProductWhatsApp` / `openSoldWhatsApp`.
 
-**Meta Pixel mapping:** `Lead` with `{ content_ids: [slug], content_type: "product", value: price, currency }`.
+**Meta Pixel mapping:** `Lead` with `{ content_ids: [slug], content_type: "product", value: price, currency }` (skipped on sold-page "Escribinos" clicks so ads do not optimize for sold items).
 
 ### `whatsapp_click_cart`
 
-Fires when the user clicks "Finalizar compra" in the cart drawer (full-cart conversion).
+Fires after `recordCheckoutIntent` succeeds in the cart drawer (verified full-cart conversion).
 
 | Prop | Type | Notes |
 |---|---|---|
-| `itemCount` | number | Sum of `qty` across cart |
-| `totalUSD` | number | USD-priced items only (ARS-priced not converted) |
-| `slugs` | `string[]` | Product ids (used as slug surrogates) |
+| `itemCount` | number | Sum of verified `qty` across cart |
+| `totalUSD` | number | Verified USD subtotal (0 if ARS-only) |
+| `totalARS` | number | Verified ARS subtotal (0 if USD-only) |
+| `currency` | `"USD" \| "ARS" \| "MIXED"` | Dominant cart currency |
+| `slugs` | `string[]` | Product slugs (falling back to product id if slug missing) |
+| `orderRef` | `string?` | Short order reference (e.g. `MADD-A1B2C3`) |
 
-**Fired in:** [`components/cart/CartDrawer.tsx`](../components/cart/CartDrawer.tsx) — `onCheckout`, before `recordCheckoutIntent` and `window.open(waLink)`.
+**Fired in:** [`components/cart/CartDrawer.tsx`](../components/cart/CartDrawer.tsx) — `onCheckout`, after `recordCheckoutIntent` returns `{ ok: true }` and before navigating to `wa.me`.
 
-**Meta Pixel mapping:** `InitiateCheckout` with `{ content_ids, content_type: "product", value: totalUSD, currency: "USD", num_items: itemCount }`.
+**Meta Pixel mapping:** `InitiateCheckout` with `{ content_ids, content_type: "product", num_items: itemCount }` plus `{ value, currency }` for single-currency USD or ARS carts (omitted for mixed USD + ARS carts per Meta Pixel rules).
 
 ### `share_click`
 

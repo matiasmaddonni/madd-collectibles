@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useCart } from "./CartProvider";
-import { formatPrice } from "@/lib/format";
-import { waLink } from "@/lib/contact";
+import { formatPrice, type SupportedCurrency } from "@/lib/format";
 import { recordCheckoutIntent } from "@/app/checkout/actions";
 import { trackEvent, trackMetaEvent } from "@/lib/analytics";
 import { useBodyScrollLock } from "@/components/hooks/useBodyScrollLock";
-import { SITE_URL } from "@/lib/env";
+import { WhatsAppIcon } from "@/components/icons/WhatsAppIcon";
+import type { CartItemIssue } from "@/lib/checkout-types";
 
 function CloseIcon() {
   return (
@@ -49,8 +49,57 @@ function TrashIcon() {
   );
 }
 
+type DrawerNotice =
+  | { kind: "cart_changed"; issues: CartItemIssue[] }
+  | { kind: "error"; message: string };
+
+function formatIssue(issue: CartItemIssue): string {
+  switch (issue.kind) {
+    case "unavailable":
+      if (issue.status === "sold") {
+        return `"${issue.name}" ya se vendió y la quitamos del carrito.`;
+      }
+      if (issue.status === "reserved") {
+        return `"${issue.name}" está reservada y la quitamos del carrito.`;
+      }
+      return `"${issue.name}" ya no está disponible y la quitamos del carrito.`;
+    case "removed":
+      return `"${issue.name}" ya no está disponible y la quitamos del carrito.`;
+    case "no_price":
+      return `"${issue.name}" no tiene precio publicado en este momento y la quitamos del carrito.`;
+    case "insufficient_stock":
+      return issue.availableQty === 1
+        ? `De "${issue.name}" queda 1 unidad disponible. Ajustamos la cantidad en tu carrito.`
+        : `De "${issue.name}" quedan ${issue.availableQty} unidades disponibles. Ajustamos la cantidad en tu carrito.`;
+    case "price_changed":
+      return `El precio de "${issue.name}" cambió de ${formatPrice(issue.oldPrice, issue.oldCurrency)} a ${formatPrice(issue.newPrice, issue.newCurrency)}.`;
+  }
+}
+
+function isMobileOrInAppBrowser(): boolean {
+  if (typeof window === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/Instagram|FBAN|FBAV|Android|iPhone|iPad|iPod/i.test(ua)) return true;
+  return window.matchMedia?.("(pointer: coarse)").matches ?? false;
+}
+
 export function CartDrawer() {
-  const { items, isOpen, close, remove, clear } = useCart();
+  const {
+    items,
+    count,
+    isOpen,
+    lastOrder,
+    close,
+    remove,
+    clear,
+    reconcile,
+    setLastOrder,
+  } = useCart();
+
+  const [submitting, setSubmitting] = useState(false);
+  const [notice, setNotice] = useState<DrawerNotice | null>(null);
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  const submittingRef = useRef(false);
 
   useBodyScrollLock(isOpen);
   useEffect(() => {
@@ -67,51 +116,130 @@ export function CartDrawer() {
     return acc;
   }, {});
 
-  const onCheckout = () => {
-    const siteUrl = SITE_URL;
-    // Each line: header (name × qty — price), then product URL on next line so
-    // Matias can click straight to the figure being asked about. Skip the URL
-    // line if a legacy cart entry from before the slug migration is missing it.
-    const lines = items
-      .map((i) => {
-        const head = `• ${i.name} ×${i.qty} — ${formatPrice(i.price, i.currency)}`;
-        const url = i.slug ? `\n  ${siteUrl}/products/${i.slug}` : "";
-        return `${head}${url}`;
-      })
-      .join("\n");
-    const totals = Object.entries(totalsByCurrency)
-      .map(([cur, amt]) => formatPrice(amt, cur as "ARS" | "USD"))
-      .join(" + ");
-    const msg = `Hola MADD! Quiero coordinar la compra de:\n\n${lines}\n\nTotal: ${totals}`;
-
-    // Fire conversion analytics first; never block the WhatsApp redirect.
-    const itemCount = items.reduce((n, it) => n + it.qty, 0);
-    const totalUSD = Math.round((totalsByCurrency.USD ?? 0) * 100) / 100;
-    const slugs = items.map((it) => it.slug || it.id);
-    trackEvent("whatsapp_click_cart", { itemCount, totalUSD, slugs });
-    trackMetaEvent("InitiateCheckout", {
-      content_ids: slugs,
-      content_type: "product",
-      value: totalUSD,
-      currency: "USD",
-      num_items: itemCount,
-    });
-
-    void recordCheckoutIntent({
-      items: items.map((i) => ({
-        id: i.id,
-        slug: i.slug,
-        name: i.name,
-        lineName: i.lineName,
-        price: i.price,
-        currency: i.currency,
-        qty: i.qty,
-      })),
-      totals: totalsByCurrency,
-    }).catch((e) => console.error("checkout intent failed", e));
-
-    window.open(waLink(msg), "_blank");
+  const handleRemove = (id: string) => {
+    setNotice(null);
+    remove(id);
   };
+
+  const handleClear = () => {
+    setNotice(null);
+    clear();
+  };
+
+  const onCheckout = async () => {
+    if (submittingRef.current || items.length === 0) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setNotice(null);
+    setPopupBlocked(false);
+
+    try {
+      const res = await recordCheckoutIntent({
+        items: items.map((i) => ({
+          id: i.id,
+          slug: i.slug,
+          name: i.name,
+          lineName: i.lineName,
+          price: i.price,
+          currency: i.currency,
+          qty: i.qty,
+        })),
+        totals: totalsByCurrency,
+      });
+
+      if (!res.ok) {
+        if (res.code === "cart_changed") {
+          reconcile(res.syncedItems);
+          setNotice({ kind: "cart_changed", issues: res.issues });
+          return;
+        }
+        const errorMessages: Record<typeof res.code, string> = {
+          rate_limited:
+            "Hiciste varios intentos seguidos. Esperá un minuto y volvé a intentar.",
+          forbidden_origin:
+            "No pudimos validar el pedido desde esta dirección. Recargá la página e intentá de nuevo.",
+          invalid_payload:
+            "Tu carrito tiene datos desactualizados. Vacialo y volvé a agregar las figuras.",
+          server_error:
+            "Hubo un problema al registrar tu pedido. Volvé a intentar en unos segundos.",
+        };
+        setNotice({ kind: "error", message: errorMessages[res.code] });
+        return;
+      }
+
+      const verifiedCount = res.items.reduce((n, it) => n + it.qty, 0);
+      const totalUSD = Math.round((res.totals.USD ?? 0) * 100) / 100;
+      const totalARS = Math.round((res.totals.ARS ?? 0) * 100) / 100;
+      const cartCurrency: "USD" | "ARS" | "MIXED" =
+        totalUSD > 0 && totalARS > 0
+          ? "MIXED"
+          : totalARS > 0
+            ? "ARS"
+            : "USD";
+      const slugs = res.items.map((it) => it.slug || it.id);
+
+      trackEvent("whatsapp_click_cart", {
+        itemCount: verifiedCount,
+        totalUSD,
+        totalARS,
+        currency: cartCurrency,
+        slugs,
+        orderRef: res.ref,
+      });
+
+      if (cartCurrency === "USD" && totalUSD > 0) {
+        trackMetaEvent("InitiateCheckout", {
+          content_ids: slugs,
+          content_type: "product",
+          value: totalUSD,
+          currency: "USD",
+          num_items: verifiedCount,
+        });
+      } else if (cartCurrency === "ARS" && totalARS > 0) {
+        trackMetaEvent("InitiateCheckout", {
+          content_ids: slugs,
+          content_type: "product",
+          value: totalARS,
+          currency: "ARS",
+          num_items: verifiedCount,
+        });
+      } else {
+        // Mixed USD + ARS cart: omit value/currency per Meta Pixel spec.
+        trackMetaEvent("InitiateCheckout", {
+          content_ids: slugs,
+          content_type: "product",
+          num_items: verifiedCount,
+        });
+      }
+
+      setLastOrder({
+        id: res.id,
+        ref: res.ref,
+        waUrl: res.waUrl,
+        items: res.items,
+        totals: res.totals,
+      });
+      clear();
+
+      if (isMobileOrInAppBrowser()) {
+        window.location.assign(res.waUrl);
+      } else {
+        const win = window.open(res.waUrl, "_blank", "noopener,noreferrer");
+        if (!win) setPopupBlocked(true);
+      }
+    } catch {
+      setNotice({
+        kind: "error",
+        message:
+          "No pudimos conectar para verificar tu carrito. Revisá tu conexión y volvé a intentar.",
+      });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const showingConfirmation = items.length === 0 && lastOrder !== null && !notice;
 
   return (
     <>
@@ -133,12 +261,14 @@ export function CartDrawer() {
         <header className="flex items-center justify-between px-6 py-5 border-b border-border-subtle">
           <div className="flex flex-col gap-1">
             <span className="font-mono text-[10px] uppercase tracked-wide text-text-secondary">
-              Tu carrito
+              {showingConfirmation ? "Pedido registrado" : "Tu carrito"}
             </span>
             <h2 className="font-display text-2xl tracked-mid text-text-primary">
-              {items.length === 0
-                ? "Vacío"
-                : `${items.length} ${items.length === 1 ? "figura" : "figuras"}`}
+              {showingConfirmation
+                ? `#${lastOrder.ref}`
+                : count === 0
+                  ? "Vacío"
+                  : `${count} ${count === 1 ? "figura" : "figuras"}`}
             </h2>
           </div>
           <button
@@ -151,8 +281,93 @@ export function CartDrawer() {
           </button>
         </header>
 
+        {notice && (
+          <div
+            role="alert"
+            className="mx-6 mt-4 p-4 rounded-sm border border-accent/60 bg-accent/10 text-text-primary flex flex-col gap-2"
+          >
+            {notice.kind === "cart_changed" ? (
+              <>
+                <p className="font-mono text-[11px] uppercase tracked-wide text-accent">
+                  Actualizamos tu carrito
+                </p>
+                <ul className="list-disc pl-4 space-y-1 font-body text-xs text-text-primary leading-relaxed">
+                  {notice.issues.map((issue, idx) => (
+                    <li key={`${issue.id}-${issue.kind}-${idx}`}>
+                      {formatIssue(issue)}
+                    </li>
+                  ))}
+                </ul>
+                {items.length > 0 && (
+                  <p className="font-body text-xs text-text-secondary">
+                    Revisá tu carrito actualizado y tocá Finalizar compra para
+                    continuar.
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="font-body text-xs text-text-primary leading-relaxed">
+                {notice.message}
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto">
-          {items.length === 0 ? (
+          {showingConfirmation ? (
+            <div className="h-full flex flex-col justify-center gap-5 px-6 py-8">
+              <div className="flex flex-col gap-2">
+                <span className="inline-flex w-fit font-mono text-[11px] uppercase tracked-wide px-2.5 py-1 rounded-sm border border-border-medium bg-bg-deep text-text-primary">
+                  Pedido #{lastOrder.ref}
+                </span>
+                <p className="font-body text-sm text-text-primary leading-relaxed">
+                  Tu pedido ya quedó guardado.{" "}
+                  {popupBlocked
+                    ? "Tu navegador bloqueó la ventana emergente. Tocá el botón de abajo para abrir WhatsApp con el detalle:"
+                    : "Si WhatsApp no se abrió automáticamente, tocalo acá para enviarnos el detalle y coordinar pago y envío:"}
+                </p>
+              </div>
+
+              <ul className="divide-y divide-border-subtle border border-border-subtle rounded-sm bg-bg-deep/50">
+                {lastOrder.items.map((it) => (
+                  <li
+                    key={it.id}
+                    className="flex items-baseline justify-between gap-3 px-4 py-3 text-sm"
+                  >
+                    <span className="font-body text-text-primary truncate">
+                      {it.name}
+                      {it.qty > 1 ? ` ×${it.qty}` : ""}
+                    </span>
+                    <span className="font-mono text-xs text-text-secondary shrink-0">
+                      {formatPrice(it.price * it.qty, it.currency)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="flex flex-col gap-3">
+                <a
+                  href={lastOrder.waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cta-primary w-full inline-flex items-center justify-center gap-2 px-5 h-12 rounded-sm font-mono uppercase tracked-wide text-sm text-text-primary"
+                >
+                  <WhatsAppIcon size={16} color="#25D366" />
+                  Abrir WhatsApp
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLastOrder(null);
+                    close();
+                  }}
+                  className="w-full h-11 font-body text-sm text-text-secondary border border-border-subtle rounded-sm hover:text-text-primary transition-colors"
+                >
+                  Seguir viendo el catálogo
+                </button>
+              </div>
+            </div>
+          ) : items.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center gap-3 px-6 text-center">
               <p className="font-body text-text-secondary">
                 Todavía no agregaste ninguna figura.
@@ -187,19 +402,20 @@ export function CartDrawer() {
                       {it.name}
                     </p>
                     <p className="font-display text-lg tracked-mid text-text-primary mt-1">
-                      {formatPrice(it.price, it.currency)}
+                      {formatPrice(it.price * it.qty, it.currency)}
                       {it.qty > 1 && (
                         <span className="font-body text-xs text-text-secondary ml-2">
-                          ×{it.qty}
+                          ×{it.qty} ({formatPrice(it.price, it.currency)} c/u)
                         </span>
                       )}
                     </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => remove(it.id)}
+                    onClick={() => handleRemove(it.id)}
+                    disabled={submitting}
                     aria-label={`Quitar ${it.name}`}
-                    className="p-2 text-text-secondary hover:text-accent transition-colors"
+                    className="p-2 text-text-secondary hover:text-accent transition-colors disabled:opacity-40"
                   >
                     <TrashIcon />
                   </button>
@@ -221,7 +437,7 @@ export function CartDrawer() {
                     key={cur}
                     className="font-display text-2xl tracked-mid text-text-primary"
                   >
-                    {formatPrice(amt, cur as "ARS" | "USD")}
+                    {formatPrice(amt, cur as SupportedCurrency)}
                   </span>
                 ))}
               </div>
@@ -231,14 +447,16 @@ export function CartDrawer() {
               <button
                 type="button"
                 onClick={onCheckout}
-                className="cta-primary flex-1 inline-flex items-center justify-center gap-2 px-5 h-12 rounded-sm font-mono uppercase tracked-wide text-sm text-text-primary"
+                disabled={submitting}
+                className="cta-primary flex-1 inline-flex items-center justify-center gap-2 px-5 h-12 rounded-sm font-mono uppercase tracked-wide text-sm text-text-primary disabled:opacity-60"
               >
-                Finalizar compra
+                {submitting ? "Verificando..." : "Finalizar compra"}
               </button>
               <button
                 type="button"
-                onClick={clear}
-                className="px-4 h-12 font-body text-sm text-text-secondary border border-border-subtle rounded-sm hover:text-text-primary transition-colors"
+                onClick={handleClear}
+                disabled={submitting}
+                className="px-4 h-12 font-body text-sm text-text-secondary border border-border-subtle rounded-sm hover:text-text-primary transition-colors disabled:opacity-40"
               >
                 Vaciar
               </button>

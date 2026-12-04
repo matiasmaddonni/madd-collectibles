@@ -91,7 +91,7 @@ export function ProductCard({
           <SoldStamp />
         ) : (
           <AddToCartButton
-            disabled={card.status !== "available"}
+            disabled={card.status !== "available" || card.stockQty <= 0}
             item={{
               id: card.id,
               slug: card.slug,
@@ -100,6 +100,7 @@ export function ProductCard({
               price: card.price,
               currency: card.currency,
               imageUrl: card.imageUrl,
+              stockQty: card.stockQty,
             }}
           />
         )}

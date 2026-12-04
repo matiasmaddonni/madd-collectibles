@@ -16,7 +16,7 @@ const siteHost = (() => {
     return "madd.ar";
   }
 })();
-export const alt = "MADD. — Coleccionables Bandai en Argentina";
+export const alt = "MADD. Coleccionables Bandai en Argentina";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
