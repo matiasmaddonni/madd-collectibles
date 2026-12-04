@@ -224,8 +224,14 @@ export function CartDrawer() {
       if (isMobileOrInAppBrowser()) {
         window.location.assign(res.waUrl);
       } else {
-        const win = window.open(res.waUrl, "_blank", "noopener,noreferrer");
-        if (!win) setPopupBlocked(true);
+        // Omit "noopener" in features because it forces window.open to return
+        // null even when the tab opens; sever opener manually instead.
+        const win = window.open(res.waUrl, "_blank");
+        if (win) {
+          win.opener = null;
+        } else {
+          setPopupBlocked(true);
+        }
       }
     } catch {
       setNotice({

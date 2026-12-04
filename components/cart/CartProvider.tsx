@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { SupportedCurrency } from "@/lib/format";
@@ -136,6 +137,7 @@ function sanitizeLastOrder(raw: unknown): SubmittedOrder | null {
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
+  const itemsRef = useRef<CartItem[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [lastOrder, setLastOrderState] = useState<SubmittedOrder | null>(null);
   const [hydrated, setHydrated] = useState(false);
@@ -146,7 +148,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) setItems(sanitizeStoredCart(JSON.parse(raw)));
+      if (raw) {
+        const clean = sanitizeStoredCart(JSON.parse(raw));
+        itemsRef.current = clean;
+        setItems(clean);
+      }
     } catch {}
     try {
       const rawOrder = sessionStorage.getItem(LAST_ORDER_KEY);
@@ -157,6 +163,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
+    itemsRef.current = items;
     if (!hydrated) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
@@ -177,60 +184,59 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const add = useCallback(
     (item: Omit<CartItem, "qty">) => {
       setLastOrder(null);
-      let addedNew = false;
-      setItems((prev) => {
-        const existing = prev.find((p) => p.id === item.id);
-        if (existing) {
-          // Collectibles default to 1 unit per product in the storefront cart.
-          // Keeping add() idempotent prevents accidental double-clicks from
-          // creating qty > 1 without a stepper UI.
-          return prev;
-        }
-        addedNew = true;
-        return [...prev, { ...item, qty: 1 }];
-      });
       setIsOpen(true);
-      if (addedNew) {
-        trackEvent("add_to_cart", {
-          slug: item.slug,
-          productName: item.name,
-          price: item.price,
-          currency: item.currency,
-          line: item.lineName,
-        });
+      // Collectibles default to 1 unit per product in the storefront cart.
+      // Check itemsRef synchronously so add_to_cart analytics fires reliably
+      // under React 19 automatic batching without side effects in updaters.
+      if (itemsRef.current.some((p) => p.id === item.id)) {
+        return;
       }
+      const next = [...itemsRef.current, { ...item, qty: 1 }];
+      itemsRef.current = next;
+      setItems(next);
+      trackEvent("add_to_cart", {
+        slug: item.slug,
+        productName: item.name,
+        price: item.price,
+        currency: item.currency,
+        line: item.lineName,
+      });
     },
     [setLastOrder],
   );
 
   const remove = useCallback((id: string) => {
-    setItems((prev) => {
-      const target = prev.find((p) => p.id === id);
-      if (target) trackEvent("remove_from_cart", { slug: target.slug });
-      return prev.filter((p) => p.id !== id);
-    });
+    const target = itemsRef.current.find((p) => p.id === id);
+    if (!target) return;
+    const next = itemsRef.current.filter((p) => p.id !== id);
+    itemsRef.current = next;
+    setItems(next);
+    trackEvent("remove_from_cart", { slug: target.slug });
   }, []);
 
-  const clear = useCallback(() => setItems([]), []);
+  const clear = useCallback(() => {
+    itemsRef.current = [];
+    setItems([]);
+  }, []);
 
   const reconcile = useCallback((verified: VerifiedCartItem[]) => {
-    setItems((prev) => {
-      const prevById = new Map(prev.map((p) => [p.id, p]));
-      return verified.map((v) => {
-        const existing = prevById.get(v.id);
-        return {
-          id: v.id,
-          slug: v.slug ?? existing?.slug ?? "",
-          name: v.name,
-          lineName: v.lineName,
-          price: v.price,
-          currency: v.currency,
-          imageUrl: existing?.imageUrl ?? null,
-          qty: v.qty,
-          ...(existing?.stockQty != null ? { stockQty: existing.stockQty } : {}),
-        };
-      });
+    const prevById = new Map(itemsRef.current.map((p) => [p.id, p]));
+    const next = verified.map((v) => {
+      const existing = prevById.get(v.id);
+      return {
+        id: v.id,
+        slug: v.slug ?? existing?.slug ?? "",
+        name: v.name,
+        lineName: v.lineName,
+        price: v.price,
+        currency: v.currency,
+        imageUrl: existing?.imageUrl ?? null,
+        qty: v.qty,
+        ...(existing?.stockQty != null ? { stockQty: existing.stockQty } : {}),
+      };
     });
+    itemsRef.current = next;
+    setItems(next);
   }, []);
 
   const open = useCallback(() => setIsOpen(true), []);

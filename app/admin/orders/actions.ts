@@ -235,10 +235,11 @@ export async function retryOrderEmail(intentId: string): Promise<ActionResult> {
     totals: Record<string, number>;
   };
 
+  const minuteBucket = Math.floor(Date.now() / 60_000);
   const res = await sendCheckoutEmail(
     { items: intent.items ?? [], totals: intent.totals ?? {} },
     intent.id,
-    { idempotencyKey: `checkout-intent-${intent.id}-retry-${Date.now()}` },
+    { idempotencyKey: `checkout-intent-${intent.id}-retry-${minuteBucket}` },
   );
 
   if (res.ok) {
