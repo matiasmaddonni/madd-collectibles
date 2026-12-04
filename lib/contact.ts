@@ -11,7 +11,11 @@ function resolveWaNumber(): string {
   const valid = VALID_WA_RE.test(digits) && digits !== PLACEHOLDER_WA_NUMBER;
   if (valid) return digits;
 
-  if (process.env.NODE_ENV === "production") {
+  const isVercelProd =
+    process.env.VERCEL_ENV === "production" ||
+    process.env.NEXT_PUBLIC_VERCEL_ENV === "production";
+
+  if (isVercelProd) {
     throw new Error(
       "NEXT_PUBLIC_WA_NUMBER must be configured as a 10-15 digit phone number (not the placeholder 5491100000000)",
     );
@@ -19,7 +23,7 @@ function resolveWaNumber(): string {
   if (!warnedInvalidWa) {
     warnedInvalidWa = true;
     console.warn(
-      "[contact] NEXT_PUBLIC_WA_NUMBER is missing or still set to the placeholder. WhatsApp links are disabled in development.",
+      "[contact] NEXT_PUBLIC_WA_NUMBER is missing or still set to the placeholder. WhatsApp links are disabled in non-production builds.",
     );
   }
   return "";
